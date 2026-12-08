@@ -1091,7 +1091,7 @@ body.has-sp-banner{padding-top:44px}
    Same value as CACHE_VERSION in service-worker.js — bump both on every
    deploy. Shown at the bottom of the home page; a tap (and every start)
    compares it with the version GitHub is serving and offers an update. */
-var APP_VERSION = 'frac-2026-11-11a';
+var APP_VERSION = 'frac-2026-12-08a';
 function appVersionShow(extra){
   var el = document.getElementById('home-ver'); if(!el) return;
   el.innerHTML = 'App version <b>'+APP_VERSION.replace(/^frac-/,'')+'</b>'+(extra||'');
@@ -6722,6 +6722,7 @@ function formTodos(r){
         var id = 'gve-pt-'+ev.pt.id, s = ev.s || {}, lab = (ev.comp ? ev.comp.title+' · ' : '')+ev.pt.label;
         if(!ev.answered || ev.pending){ add('fill', id, lab); return; }
         if(!ev.res || ev.res.action==='ACCEPT' || ev.covered) return;
+        if(GVEval.needsRemovedDisp && GVEval.needsRemovedDisp(ev) && !s.removedDisp) add('fill', id, lab+' — removed part disposition');
         if(s.qc==='pass') return;
         if(s.qc!=='fail' && ev.qcWaived) return;           /* polish / replace: QC not required */
         if(s.qc==='fail'){ add('eng', id, lab+' — rework failed'); return; }
@@ -7175,7 +7176,7 @@ function statusOf(r){
   if(si.replaced && keys.indexOf('Replace')===-1) keys.push('Replace');
   var ro = rolesOf(r, si);
   var st = { sig:sig, key:key, label:label, color:def.color, stage:si.stage, detail:si.detail, workTypes:works.concat(si.replaced?['Replace (auto-pass)']:[]).join('; '), keys:keys,
-             polishOpen: si.stage==='Polish' && optionalQcOpen(r), roles:ro.roles, qcTeam:ro.qcTeam };
+             polishOpen: si.stage==='Polish' && optionalQcOpen(r), roles:ro.roles, qcTeam:ro.qcTeam, removedOpen: removedOpenCount(r) };
   try{ Object.defineProperty(r, '_st', { value:st, writable:true, configurable:true, enumerable:false }); }catch(e){}
   return st;
 }
@@ -8004,7 +8005,12 @@ function ptestPending(r){
   var g = r && r.gvEval; if(!g || !g.rdLevel) return false;
   var P = g.ptest || {}; return !(P.body && P.seat);
 }
-function isReportLocked(r){ return isReportComplete(r) && !r._unlocked && !ptestPending(r) && !(typeof statusOf==='function' && statusOf(r).polishOpen); }
+/* replaced gate / seat whose removed part has no disposition yet (scrap / recoat / grind) — the report stays editable */
+function removedOpenCount(r){
+  if(!r || !r.gvEval || !window.GVEval || !GVEval.needsRemovedDisp) return 0;
+  try{ return GVEval.analyse(r).points.filter(function(ev){ return GVEval.needsRemovedDisp(ev) && !(ev.s||{}).removedDisp; }).length; }catch(e){ return 0; }
+}
+function isReportLocked(r){ return isReportComplete(r) && !r._unlocked && !ptestPending(r) && !(typeof statusOf==='function' && (statusOf(r).polishOpen || statusOf(r).removedOpen)); }
 /* Unlocking a signed-off report is an admin action — it always asks for the
    password, even if Settings is already unlocked this session, because the
    whole point is to stop an accidental edit or delete of completed work. */
@@ -11850,6 +11856,20 @@ function replaceReason(ev){
   if(ev.res.action==='ENGINEERING' && saysReplace(s.eng)) return 'Replace — Engineering disposition';
   return '';
 }
+/* A damaged gate or seat that is replaced: what happens to the removed part (Dec 2026) */
+var REMOVED_PTS = { gate_face:1, seat1_face:1, seat2_face:1 };
+var REMOVED_DISP = [            /* key, full label, short label (tables) */
+  ['scrap',  'Scrap',                                      'Scrap'],
+  ['recoat', 'Send for recoating / changing hard facing',  'Recoating / changing hard facing'],
+  ['grind',  'Send for grinding / lapping',                'Grinding / lapping']
+];
+function removedDispLabel(k, short){ var x = REMOVED_DISP.filter(function(d){ return d[0]===k; })[0]; return x ? x[short ? 2 : 1] : ''; }
+function needsRemovedDisp(ev){ return !!(ev && ev.pt && REMOVED_PTS[ev.pt.id] && replaceReason(ev)); }
+function removedText(evs){
+  return evs.filter(needsRemovedDisp).map(function(ev){
+    var k = (ev.s||{}).removedDisp; return ev.comp.title+': '+(k ? removedDispLabel(k, true) : 'not selected');
+  }).join(' · ');
+}
 function partsList(r, a){
   var g = r.gvEval, to = a.toVar || {}, rows = [], osChange = a.route.type!=='none';
   function add(pn, desc, qty, why, kind){ rows.push({ pn:pn||'', desc:desc||'', qty:String(qty==null?'':qty), why:why, kind:kind }); }
@@ -11864,16 +11884,22 @@ function partsList(r, a){
   if(osChange){
     add(to.seatPN, 'Seat — '+OS_LABEL[a.route.target], 2,
         (a.route.type==='hotweld' ? 'Seat pockets restored to Normal' : 'Seat pockets machined to '+OS_LABEL[a.route.target])+' — replaced regardless of seat condition', 'component');
+    if(seatRep) rows[rows.length-1].removed = removedText(seatEvs);
   } else if(seatRep){
     var q = a.std.seatsAsPair ? 2 : seatRep;
     var sw = seatEng ? replaceReason(seatEvs.filter(function(ev){ return replaceReason(ev)!=='Replace per evaluation'; })[0]) : 'Seat damaged';
     add(to.seatPN, 'Seat — '+OS_LABEL[a.toOS], q, seatRep===1 && a.std.seatsAsPair ? sw+' — seats replaced as a pair' : sw, 'component');
+    rows[rows.length-1].removed = removedText(seatEvs);
   }
   COMPONENTS.forEach(function(c){
     var key = c.replaceKey || c.pnKey;
     if(!key || key==='seatPN') return;
     var why = ''; a.points.forEach(function(ev){ if(ev.comp===c && !why) why = replaceReason(ev); });
-    if(why) add(to[key] || (a.fromVar||{})[key], c.title, 1, why, 'component');
+    if(why){
+      add(to[key] || (a.fromVar||{})[key], c.title, 1, why, 'component');
+      var rt = removedText(a.points.filter(function(ev){ return ev.comp===c; }));
+      if(rt) rows[rows.length-1].removed = rt;
+    }
   });
   var studsRep = a.points.some(function(ev){ return ev.comp.id==='studs' && replaceReason(ev); });
   (to.condition||[]).forEach(function(cp){
@@ -11966,7 +11992,7 @@ window.GVEval = {
   valveHistory:valveHistory, hwrEvidence:hwrEvidence, bareSN:bareSN, compHistory:compHistory, ptHistory:ptHistory,
   isStudPart:isStudPart, shortDesc:shortDesc, syncSpareDesc:syncSpareDesc, ibomDescMap:ibomDescMap,
   flangeFor:flangeFor, defaultFlanges:defaultFlanges, flangeCheck:flangeCheck, FLANGE_BY_NOMINAL:FLANGE_BY_NOMINAL,
-  componentsFor:componentsFor, pointsFor:pointsFor, replaceReason:replaceReason, gvWaiver:gvWaiver, recordedPN:recordedPN, NP_BLANK_DEFAULT:NP_BLANK_DEFAULT, isBalanced:isBalanced, deriveBalanced:deriveBalanced,
+  componentsFor:componentsFor, pointsFor:pointsFor, replaceReason:replaceReason, REMOVED_DISP:REMOVED_DISP, removedDispLabel:removedDispLabel, needsRemovedDisp:needsRemovedDisp, gvWaiver:gvWaiver, recordedPN:recordedPN, NP_BLANK_DEFAULT:NP_BLANK_DEFAULT, isBalanced:isBalanced, deriveBalanced:deriveBalanced,
   keys:valveKeys, newValveId:newValveId, blankValve:blankValve, defaultTesting:defaultTesting, valvesByNominal:valvesByNominal,
   NOMINALS:['1-13/16','2-1/16','2-9/16','3-1/16','4-1/16','5-1/8','7-1/16'], IMAGES:IMAGES,
   imageKey:function(r){ var st = stdOf(r); return st && st.size && st.size.image!==undefined ? st.size.image : r.gvSize; },
@@ -12527,6 +12553,7 @@ function dispHTML(ev){
     h+='<label class="field-label" style="margin-top:9px">Engineering disposition</label>'
       +'<textarea class="field-input" rows="2" placeholder="Engineering instruction for this finding" oninput="gveEng(\''+id+'\',this.value)">'+e(ev.s.eng||'')+'</textarea>';
   }
+  if(REMOVED_PT_IDS[id]) h+='<div id="gve-rmv-'+id+'">'+removedHTML(ev)+'</div>';
   if(ev.res.action!=='ACCEPT' && !ev.covered){
     var q=ev.s.qc||'';
     var t=(g().reworkTimestamps||{})[id], qby=t?((g().reworkBy||{})[id]||''):'';
@@ -12553,6 +12580,22 @@ function dispHTML(ev){
       +'<div class="gve-note">On save the failed attempt is kept in the report history and this area moves to the new instruction. "Use as is" closes it.</div></div>';
   }
   return h+'</div>';
+}
+/* damaged gate / seat replaced: Scrap, recoating / changing hard facing, or grinding / lapping */
+var REMOVED_PT_IDS = { gate_face:1, seat1_face:1, seat2_face:1 };
+function removedHTML(ev){
+  if(!G.needsRemovedDisp(ev)) return '';
+  var id=ev.pt.id, k=ev.s.removedDisp||'', what=ev.comp.id==='gate' ? 'gate' : 'seat';
+  var tone={ scrap:'bad', recoat:'warn', grind:'ok' };
+  return '<div class="gve-rmv'+(k?'':' todo')+'"><label class="field-label">Damaged '+what+' — disposition of the removed part</label>'
+    +'<div class="gve-btns">'+G.REMOVED_DISP.map(function(d){
+      return '<button class="gve-btn'+(k===d[0]?' on-'+tone[d[0]]:'')+'" onclick="gveRemoved(\''+id+'\',\''+d[0]+'\')">'+e(d[1])+'</button>'; }).join('')+'</div>'
+    +(k?'':'<div class="gve-note" style="color:#f59e0b;margin-top:6px">Select what happens to the removed '+what+' — it is listed with the part in Parts to Replace.</div>')
+    +'</div>';
+}
+function refreshRemoved(id){
+  if(!REMOVED_PT_IDS[id]) return;
+  var a=G.analyse(current), ev=evFor(a,id); if(ev) set('gve-rmv-'+id, removedHTML(ev));
 }
 function measDp(a, b){ var d = 3; [a,b].forEach(function(x){ var m = /\.(\d+)$/.exec(String(x||'').trim()); if(m) d = Math.max(d, Math.min(4, m[1].length)); }); return d; }
 function ptInner(p, ev, std){
@@ -12769,7 +12812,7 @@ function partsTable(rows, editable){
     var list=rows.filter(function(x){ return x.kind===gr[0]; }); if(!list.length) return; any=true;
     h+='<tr class="grp"><td colspan="4">'+e(gr[1])+'</td></tr>';
     list.forEach(function(x){
-      h+='<tr'+(x.mark?' class="gve-mark"':'')+'><td class="pn">'+(x.pn?e(x.pn):'<span class="gve-missing">PN not set</span>')+'</td><td>'+(x.mark?'<span class="gve-mark-tag">'+e(x.mark)+'</span> ':'')+e(x.desc)+'</td><td>'+e(x.qty)+'</td><td class="why">'+e(x.why)+'</td></tr>';
+      h+='<tr'+(x.mark?' class="gve-mark"':'')+'><td class="pn">'+(x.pn?e(x.pn):'<span class="gve-missing">PN not set</span>')+'</td><td>'+(x.mark?'<span class="gve-mark-tag">'+e(x.mark)+'</span> ':'')+e(x.desc)+'</td><td>'+e(x.qty)+'</td><td class="why">'+e(x.why)+(x.removed?'<span class="rmv">Removed part — '+e(x.removed)+'</span>':'')+'</td></tr>';
     });
   });
   if(!any) h+='<tr><td colspan="4" class="why">No parts listed yet.</td></tr>';
@@ -13077,11 +13120,12 @@ window.gveType  = function(id, v){ ptState(id).type=v; ptState(id).qc=''; refres
 window.gveDepth = function(id, v){ ptState(id).depth=v; refreshPoint(id); };
 window.gveNote  = function(id, v){ ptState(id).note=v; };
 window.gveAbn   = function(id, on){ ptState(id).abnormal=!!on; refreshPoint(id); };
-window.gveFailEng = function(id, v){ var s=ptState(id); if(window.engTouched) engTouched('gvfail:'+id, s.failEng, v); s.failEng=v; status(); };
-window.gveReEng   = function(id, v){ var s=ptState(id); if(window.engTouched) engTouched('gvre:'+id, s.reEng, v); s.reEng=v; status(); };
-window.gveEng   = function(id, v){ if(window.engTouched) engTouched('gv:'+id, ptState(id).eng, v); ptState(id).eng=v; var a=G.analyse(current); set('gve-chip-'+id, chipHTML(evFor(a,id))); status(a); };
+window.gveFailEng = function(id, v){ var s=ptState(id); if(window.engTouched) engTouched('gvfail:'+id, s.failEng, v); s.failEng=v; status(); refreshRemoved(id); };
+window.gveReEng   = function(id, v){ var s=ptState(id); if(window.engTouched) engTouched('gvre:'+id, s.reEng, v); s.reEng=v; status(); refreshRemoved(id); };
+window.gveEng   = function(id, v){ if(window.engTouched) engTouched('gv:'+id, ptState(id).eng, v); ptState(id).eng=v; var a=G.analyse(current); set('gve-chip-'+id, chipHTML(evFor(a,id))); status(a); refreshRemoved(id); };
 window.gveMeas  = function(k, id, v){ g().meas[k]=v; refreshPoint(id); };
 window.gveQcNote = function(id, v){ ptState(id).qcNote = v; };
+window.gveRemoved = function(id, k){ var s=ptState(id); s.removedDisp = s.removedDisp===k ? '' : k; refreshPoint(id); };
 window.gveQC    = function(id, v){
   var s=ptState(id); s.qc = s.qc===v ? '' : v; stampRework(g(), id, s.qc); refreshPoint(id);
 };
@@ -13143,6 +13187,7 @@ function previewHTML(r){
           +'<div style="font-size:12px;color:var(--text2);margin-top:3px">'+findingText(ev,s.meas||{},a&&a.std).map(e).join(' · ')+'</div>'
           +(A&&ev.res.action!=='ACCEPT'?'<div class="gve-disp t-'+A.tone+'" style="margin-top:6px"><span class="gve-act">'+e(A.label)+'</span> — '+e(ev.res.text)
             +(ev.s.eng&&ev.res.action==='ENGINEERING'?'<div style="margin-top:4px"><b>Engineering:</b> '+e(ev.s.eng)+'</div>':'')
+            +(G.needsRemovedDisp(ev)?'<div style="margin-top:4px"><b>Removed '+(ev.comp.id==='gate'?'gate':'seat')+':</b> '+(ev.s.removedDisp?e(G.removedDispLabel(ev.s.removedDisp)):'<span style="color:#d97706">not selected</span>')+'</div>':'')
             +(ev.covered?'':'<div style="margin-top:4px;font-size:11px"><b>QC after rework'+(!ev.qcWaived&&window.gvPointRole?' ('+e(gvPointRole(ev))+')':'')+':</b> '+(ev.s.qc?ev.s.qc.toUpperCase():(ev.qcWaived?{polish:'Not required — polish only (QC optional)',replace:'PASS — automatic, replaced with a new part'}[ev.qcWaived]:'Pending'))
             +(s.reworkTimestamps&&s.reworkTimestamps[ev.pt.id]?' · '+e(fmtStamp(s.reworkTimestamps[ev.pt.id]))+((s.reworkBy||{})[ev.pt.id]?' · '+e(s.reworkBy[ev.pt.id]):''):'')+'</div>'
             +(ev.s.qcNote?'<div style="margin-top:3px;font-size:11.5px"><b>Observations:</b> '+e(ev.s.qcNote)+'</div>':'')
@@ -13265,6 +13310,7 @@ function printDoc(r){
             +(hs.qcNote?'<div><b>'+e(hs.qcRole||'QC')+' observations'+(hs.qcBy?' ('+e(hs.qcBy)+')':'')+':</b> '+e(hs.qcNote)+'</div>':'')
             +((hs.photos||[]).length?'<div>'+hs.photos.map(function(p){ return '<img class="ph" style="width:70px;height:52px" src="'+p.src+'"/>'; }).join('')+'</div>':'')+'</div>'; });
           if(ev.s.reEng) disp+='<div style="margin-top:3px"><b>Engineering (after failed rework):</b> '+e(ev.s.reEng)+'</div>';
+          if(G.needsRemovedDisp(ev)) disp+='<div style="margin-top:3px"><b>Removed '+(ev.comp.id==='gate'?'gate':'seat')+':</b> '+(ev.s.removedDisp?e(G.removedDispLabel(ev.s.removedDisp)):'Not selected')+'</div>';
           if(ev.s.useAsIs && ev.s.qc==='pass') disp+='<div style="margin-top:3px"><b>Closed:</b> USE AS IS — accepted by Engineering'+(typeof ev.s.useAsIs==='string'?' ('+e(ev.s.useAsIs)+')':'')
             +(s.reworkTimestamps&&s.reworkTimestamps[ev.pt.id]?' ('+e(fmtStamp(s.reworkTimestamps[ev.pt.id]))+')':'')+'</div>';
           else if(ev.res.action!=='ACCEPT' && !ev.covered) disp+='<div style="margin-top:3px"><b>QC after rework'+(!ev.qcWaived&&window.gvPointRole?' ('+e(gvPointRole(ev))+')':'')+':</b> '+(ev.s.qc?ev.s.qc.toUpperCase():(ev.qcWaived?{polish:'Not required — polish only (QC optional)',replace:'PASS — automatic, replaced with a new part'}[ev.qcWaived]:'Pending'))
@@ -13284,7 +13330,7 @@ function printDoc(r){
     });
   }
   var pl=function(kind){ var ks=[].concat(kind), l=a.parts.filter(function(x){ return ks.indexOf(x.kind)!==-1; });
-    return l.length ? l.map(function(x){ return (x.mark?'<span style="background:#fde68a;color:#78350f;font-weight:800;font-size:9px;padding:1px 5px;border-radius:3px;margin-right:4px">'+e(x.mark)+'</span>':'')+(x.pn?'<b>'+e(x.pn)+'</b>':'<span style="color:#b91c1c">PN not set</span>')+' — '+e(x.desc)+' &times;'+e(x.qty)+' <span class="tag">'+e(x.why)+'</span>'; }).join('<br>') : '—'; };
+    return l.length ? l.map(function(x){ return (x.mark?'<span style="background:#fde68a;color:#78350f;font-weight:800;font-size:9px;padding:1px 5px;border-radius:3px;margin-right:4px">'+e(x.mark)+'</span>':'')+(x.pn?'<b>'+e(x.pn)+'</b>':'<span style="color:#b91c1c">PN not set</span>')+' — '+e(x.desc)+' &times;'+e(x.qty)+' <span class="tag">'+e(x.why)+'</span>'+(x.removed?' <span class="tag"><b>· Removed part — '+e(x.removed)+'</b></span>':''); }).join('<br>') : '—'; };
   h+='<tr><td style="'+B+'font-weight:700" colspan="2">Based on condition and damaged parts (not consumables)</td><td style="'+B+'" colspan="3">'+pl(['component','condition','manual'])+'</td></tr>';
   h+='<tr><td style="'+B+'font-weight:700" colspan="2">Consumables'+(a.known?' <span class="tag">('+e(OS_LABEL[a.toOS])+')</span>':'')+'</td><td style="'+B+'" colspan="3">'+pl('consumable')+'</td></tr>';
   h+='<tr><td style="'+B+'font-weight:700" colspan="2">Unusual findings and inspector notes</td><td style="'+B+'white-space:pre-wrap" colspan="3">'+e(s.notes||'')+'</td></tr>';
@@ -14254,6 +14300,10 @@ var css = ''
  +'.gvs-arrow{color:var(--text3);font-weight:800}'
  +'.gvs-warn{margin-top:10px;padding:9px 11px;border-radius:9px;border:1px solid rgba(220,38,38,.4);background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;font-weight:600;line-height:1.5}'
  +'.gvs-ok{color:#16a34a;font-weight:700}'
+ +'.gve-rmv{margin:9px 0 2px;padding:8px 10px;border:1px solid var(--border2);border-radius:10px}'
+ +'.gve-rmv.todo{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.06)}'
+ +'.gve-rmv .field-label{margin-top:0}.gve-rmv .gve-btns{margin-top:6px}'
+ +'.gve-tbl .rmv{display:block;margin-top:3px;font-weight:700;color:var(--text2)}'
  +'.gve-qcobs{margin:8px 0 2px;padding:8px 10px;border:1px solid var(--border2);border-radius:10px;background:rgba(255,255,255,.02)}'
  +'.gve-qcobs.fail{border-color:rgba(220,38,38,.45);background:rgba(220,38,38,.05)}'
  +'.gve-qcobs .field-label{margin-top:0}'
